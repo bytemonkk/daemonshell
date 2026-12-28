@@ -6,10 +6,13 @@
 #include <unistd.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <dlfcn.h>
+#include "../include/module.h"
 
 struct Config {
     int port = 9090;
     std::string message = "DAEMONSHELL: Rooted in darkness. Built to serve.";
+    std::string module_path = "/home/jarvis/daemonshell/mods/mod_status.so";
 };
 
 Config load_config(const std::string& path) {
@@ -30,17 +33,36 @@ Config load_config(const std::string& path) {
         std::string key = line.substr(0, pos);
         std::string value = line.substr(pos + 1);
 
-        if (key == "port") {
-            cfg.port = std::stoi(value);
-        } else if (key == "message") {
-            cfg.message = value;
-        }
+        if (key == "port") cfg.port = std::stoi(value);
+        else if (key == "message") cfg.message = value;
+        else if (key == "module") cfg.module_path = value;
     }
     return cfg;
 }
 
+std::string parse_path(const std::string& raw_request) {
+    std::istringstream iss(raw_request);
+    std::string method, path;
+    iss >> method >> path;
+    return path.empty() ? "/" : path;
+}
+
 int main() {
     Config cfg = load_config("/etc/daemonshell/daemonshell.conf");
+
+    // Load the .so plugin dynamically at runtime
+    ModuleHandler plugin_handler = nullptr;
+    void* handle = dlopen(cfg.module_path.c_str(), RTLD_LAZY);
+    if (handle) {
+        plugin_handler = reinterpret_cast<ModuleHandler>(dlsym(handle, "handle_request"));
+        if (plugin_handler) {
+            std::cout << "[daemonshell] Loaded plugin: " << cfg.module_path << std::endl;
+        } else {
+            std::cerr << "[daemonshell] dlsym error: " << dlerror() << std::endl;
+        }
+    } else {
+        std::cerr << "[daemonshell] No plugin loaded: " << dlerror() << std::endl;
+    }
 
     int server_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (server_fd < 0) {
@@ -85,10 +107,18 @@ int main() {
             continue;
         }
 
+        std::string req_path = parse_path(std::string(buffer, bytes_read));
         std::string body = cfg.message + "\n";
+        std::string content_type = "text/plain";
+
+        // Let the plugin handle the request if it wants to
+        if (plugin_handler) {
+            plugin_handler(req_path, body, content_type);
+        }
+
         std::string response =
             "HTTP/1.1 200 OK\r\n"
-            "Content-Type: text/plain\r\n"
+            "Content-Type: " + content_type + "\r\n"
             "Server: DaemonShell/0.1\r\n"
             "Content-Length: " + std::to_string(body.size()) + "\r\n"
             "Connection: close\r\n"
@@ -98,6 +128,7 @@ int main() {
         close(client_fd);
     }
 
+    if (handle) dlclose(handle);
     close(server_fd);
     return 0;
 }
