@@ -1,0 +1,5 @@
+daemonshell
+*.o
+*.so
+*.deb
+build/
